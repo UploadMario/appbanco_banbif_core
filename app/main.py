@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.v1 import admin_routes, auth_routes, cliente_routes, credito_routes, health_routes, sync_routes, ventas_routes
+from app.api.v1 import admin_routes, auth_routes, cliente_routes, compat_routes, credito_routes, health_routes, sync_routes, ventas_routes
 from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
 
@@ -30,6 +30,7 @@ def create_app() -> FastAPI:
     app.include_router(credito_routes.router, prefix=settings.api_v1_prefix)
     app.include_router(admin_routes.router, prefix=settings.api_v1_prefix)
     app.include_router(sync_routes.router, prefix=settings.api_v1_prefix)
+    app.include_router(compat_routes.router, prefix=settings.api_v1_prefix)
     return app
 
 

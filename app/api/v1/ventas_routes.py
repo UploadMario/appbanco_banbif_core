@@ -10,6 +10,7 @@ from app.schemas.banking import (
     ClienteCreate,
     DocumentoCreate,
     FirmaCreate,
+    GestionCobranzaCreate,
     PreEvaluacionCreate,
     SolicitudUpdate,
     SolicitudVentasCreate,
@@ -163,3 +164,13 @@ def enviar_comite_alias(solicitud_id: str, user: AuthenticatedUser = Depends(req
 @router.get("/reportes")
 def reportes(user: AuthenticatedUser = Depends(require_roles(Role.asesor)), db: Session = Depends(get_ventas_db)) -> dict:
     return VentasService(db).reportes(user)
+
+
+@router.get("/cobranza")
+def cobranza(user: AuthenticatedUser = Depends(require_roles(Role.asesor)), db: Session = Depends(get_ventas_db)) -> dict:
+    return VentasService(db).cobranza(user)
+
+
+@router.post("/cobranza/gestion")
+def registrar_gestion_cobranza(payload: GestionCobranzaCreate, user: AuthenticatedUser = Depends(require_roles(Role.asesor)), db: Session = Depends(get_ventas_db)) -> dict:
+    return VentasService(db).registrar_gestion_cobranza(user, payload)

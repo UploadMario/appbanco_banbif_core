@@ -58,6 +58,7 @@ class AdminService:
         solicitud = self.solicitud_detalle(solicitud_id)["data"]
         if solicitud["estado"] not in {"ENVIADO", "RECIBIDO_COMITE", "EN_EVALUACION", "CONDICIONADO"}:
             raise HTTPException(status_code=400, detail="La solicitud no esta en estado aprobable")
+        self._validar_evaluacion_para_aprobar(solicitud_id)
         data = self.repo.one(
             """
             update solicitudes_credito
@@ -116,7 +117,10 @@ class AdminService:
         return {"success": True, "data": data}
 
     def condicionar(self, solicitud_id: str, payload: CondicionRequest, user: AuthenticatedUser) -> dict:
-        self.solicitud_detalle(solicitud_id)
+        solicitud = self.solicitud_detalle(solicitud_id)["data"]
+        if payload.monto_aprobado > solicitud["monto"]:
+            raise HTTPException(status_code=400, detail="El monto aprobado no puede superar al monto solicitado")
+        self._validar_evaluacion_para_aprobar(solicitud_id, permite_observado=True)
         data = self.repo.one(
             """
             update solicitudes_credito
@@ -148,6 +152,25 @@ class AdminService:
         if self.clientes_db is not self.db:
             self.clientes_db.commit()
         return {"success": True, "data": data}
+
+    def _validar_evaluacion_para_aprobar(self, solicitud_id: str, permite_observado: bool = False) -> None:
+        evaluacion = self.repo.one(
+            "select resultado from evaluaciones_credito where solicitud_id = :id order by created_at desc limit 1",
+            {"id": solicitud_id},
+        )
+        buro = self.repo.one(
+            "select resultado, calificacion, dias_mora, en_lista_negra from buro_consultas where solicitud_id = :id order by created_at desc limit 1",
+            {"id": solicitud_id},
+        )
+        if evaluacion and evaluacion["resultado"] == "NO_PROCEDE":
+            raise HTTPException(status_code=400, detail="No se puede aprobar: pre-evaluacion NO_PROCEDE")
+        if buro:
+            if buro["en_lista_negra"]:
+                raise HTTPException(status_code=400, detail="No se puede aprobar: cliente en lista de inhabilitados")
+            if buro["resultado"] == "NO_APTO":
+                raise HTTPException(status_code=400, detail="No se puede aprobar: buro no apto")
+            if not permite_observado and buro["resultado"] == "OBSERVADO":
+                raise HTTPException(status_code=400, detail="Buro observado requiere decision condicionada")
 
     def desembolsar(self, solicitud_id: str, user: AuthenticatedUser) -> dict:
         solicitud = self.solicitud_detalle(solicitud_id)["data"]

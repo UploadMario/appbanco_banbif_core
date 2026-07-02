@@ -1,17 +1,31 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+ALLOWED_TEAS = {0.4092, 0.4392}
+
+
+def _validate_tea(value: float) -> float:
+    if round(value, 4) not in ALLOWED_TEAS:
+        raise ValueError("TEA invalida: usa 0.4092 con seguro o 0.4392 sin seguro")
+    return value
 
 
 class SolicitudClienteCreate(BaseModel):
     monto: float = Field(gt=0)
     plazo_meses: int = Field(ge=1, le=60)
     destino: str = Field(min_length=3, max_length=300)
-    garantia: str | None = Field(default=None, max_length=300)
+    garantia: str = Field(min_length=3, max_length=300)
     seguro_desgravamen: bool = True
     producto_codigo: str = "MICRO_CAPITAL"
     tea: float = Field(default=0.4092, gt=0, le=1)
     negocio_nombre: str | None = Field(default=None, max_length=160)
     ingresos_mensuales: float | None = Field(default=None, ge=0)
     gastos_mensuales: float | None = Field(default=None, ge=0)
+
+    @field_validator("tea")
+    @classmethod
+    def tea_tarifario(cls, value: float) -> float:
+        return _validate_tea(value)
 
 
 class VisitaCreate(BaseModel):
@@ -30,6 +44,19 @@ class ClienteCreate(BaseModel):
     negocio_nombre: str | None = Field(default=None, max_length=160)
 
 
+class ClienteUpdate(BaseModel):
+    nombre: str | None = Field(default=None, min_length=3, max_length=120)
+    telefono: str | None = Field(default=None, max_length=30)
+    correo: str | None = Field(default=None, max_length=150)
+    direccion: str | None = None
+    negocio_nombre: str | None = Field(default=None, max_length=160)
+
+
+class EstadoClienteUpdate(BaseModel):
+    activo: bool
+    motivo: str = Field(min_length=5, max_length=300)
+
+
 class SolicitudVentasCreate(SolicitudClienteCreate):
     cliente_id: str
 
@@ -41,6 +68,13 @@ class SolicitudUpdate(BaseModel):
     garantia: str | None = Field(default=None, max_length=300)
     seguro_desgravamen: bool | None = None
     tea: float | None = Field(default=None, gt=0, le=1)
+
+    @field_validator("tea")
+    @classmethod
+    def tea_tarifario(cls, value: float | None) -> float | None:
+        if value is None:
+            return value
+        return _validate_tea(value)
 
 
 class PreEvaluacionCreate(BaseModel):
@@ -67,6 +101,14 @@ class DocumentoCreate(BaseModel):
 class FirmaCreate(BaseModel):
     storage_path: str | None = None
     consentimiento: bool = True
+
+
+class GestionCobranzaCreate(BaseModel):
+    cliente_id: str
+    credito_id: str | None = None
+    accion: str = Field(min_length=3, max_length=80)
+    resultado: str = Field(min_length=3, max_length=80)
+    observacion: str = Field(min_length=5, max_length=600)
 
 
 class RechazoRequest(BaseModel):

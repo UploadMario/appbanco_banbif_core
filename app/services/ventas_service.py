@@ -10,6 +10,7 @@ from app.schemas.banking import (
     ClienteCreate,
     DocumentoCreate,
     FirmaCreate,
+    GestionCobranzaCreate,
     PreEvaluacionCreate,
     SolicitudUpdate,
     SolicitudVentasCreate,
@@ -237,6 +238,47 @@ class VentasService:
             """,
             {"asesor_id": asesor["id"]},
         )
+        return {"success": True, "data": data}
+
+    def cobranza(self, user: AuthenticatedUser) -> dict:
+        asesor = self._asesor(user)
+        data = self.repo.many(
+            """
+            select c.id as cliente_id, u.nombre as cliente_nombre, c.documento,
+                   cr.id as credito_id, cr.saldo_pendiente, cr.estado,
+                   coalesce(max(cc.fecha_vencimiento) filter (where cc.estado <> 'PAGADO' and cc.fecha_vencimiento < current_date), current_date) as ultima_fecha_vencida,
+                   greatest(0, current_date - coalesce(min(cc.fecha_vencimiento) filter (where cc.estado <> 'PAGADO' and cc.fecha_vencimiento < current_date), current_date)) as dias_atraso
+            from cartera_diaria cd
+            join clientes c on c.id = cd.cliente_id
+            join usuarios u on u.id = c.usuario_id
+            join creditos cr on cr.cliente_id = c.id
+            left join cronograma_credito cc on cc.credito_id = cr.id
+            where cd.asesor_id = :asesor_id and cr.saldo_pendiente > 0
+            group by c.id, u.nombre, c.documento, cr.id, cr.saldo_pendiente, cr.estado
+            order by dias_atraso desc, u.nombre
+            """,
+            {"asesor_id": asesor["id"]},
+        )
+        return {"success": True, "data": data}
+
+    def registrar_gestion_cobranza(self, user: AuthenticatedUser, payload: GestionCobranzaCreate) -> dict:
+        asesor = self._asesor(user)
+        assigned = self.repo.one(
+            "select id from cartera_diaria where cliente_id = :cliente_id and asesor_id = :asesor_id limit 1",
+            {"cliente_id": payload.cliente_id, "asesor_id": asesor["id"]},
+        )
+        if assigned is None:
+            raise HTTPException(status_code=403, detail="Cliente no asignado al asesor")
+        data = {
+            "asesor_id": asesor["id"],
+            "cliente_id": payload.cliente_id,
+            "credito_id": payload.credito_id,
+            "accion": payload.accion,
+            "resultado": payload.resultado,
+            "observacion": payload.observacion,
+        }
+        self.repo.create_sync_outbox("COBRANZA_GESTION_REGISTRADA", "creditos", payload.credito_id or payload.cliente_id, data)
+        self.db.commit()
         return {"success": True, "data": data}
 
     def solicitud_detalle(self, user: AuthenticatedUser, solicitud_id: str) -> dict:
