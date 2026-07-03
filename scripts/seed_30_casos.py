@@ -39,6 +39,10 @@ DOCUMENTOS_REQUERIDOS = [
 ]
 
 
+def cliente_password(documento: str) -> str:
+    return f"Cliente#{documento[-4:]}Demo"
+
+
 def q(db, sql: str, params: dict | None = None):
     return db.execute(text(sql), params or {})
 
@@ -84,6 +88,7 @@ def ensure_schema(db) -> None:
         alter table buro_consultas add column if not exists entidades_deuda int not null default 0;
         alter table buro_consultas add column if not exists deuda_total numeric(14,2) not null default 0;
         alter table buro_consultas add column if not exists dias_mora int not null default 0;
+        alter table productos_credito add column if not exists updated_at timestamptz;
         """,
     )
     q(
@@ -142,6 +147,39 @@ def ensure_schema(db) -> None:
         )
         """,
     )
+    q(
+        db,
+        """
+        create table if not exists producto_financiero_config (
+          codigo varchar(40) primary key,
+          nombre varchar(160) not null,
+          tcea_min_referencial numeric(10,6),
+          tea_referencial numeric(10,6),
+          seguro_desgravamen numeric(10,6) not null default 0,
+          itf numeric(10,6) not null default 0,
+          gastos_operativos numeric(14,2) not null default 0,
+          monto_min numeric(14,2) not null default 0,
+          monto_max numeric(14,2) not null default 0,
+          plazo_min_meses int not null default 1,
+          plazo_max_meses int not null default 60,
+          advertencia text not null,
+          fuente varchar(240),
+          activo boolean not null default true,
+          created_at timestamptz not null default now(),
+          updated_at timestamptz not null default now()
+        );
+        create table if not exists auditoria_financiera (
+          id uuid primary key default gen_random_uuid(),
+          usuario_id uuid references usuarios(id),
+          accion varchar(80) not null,
+          entidad varchar(80) not null,
+          entidad_id varchar(80) not null,
+          motivo text not null,
+          cambios_json jsonb not null,
+          created_at timestamptz not null default now()
+        )
+        """,
+    )
     db.commit()
 
 
@@ -153,7 +191,9 @@ def ensure_catalog(db) -> tuple[str, str]:
           ('CLIENTE', 'Cliente'),
           ('ASESOR', 'Asesor de negocios'),
           ('SUPERVISOR', 'Supervisor'),
-          ('ADMIN', 'Administrador')
+          ('ADMIN', 'Administrador'),
+          ('SUPERADMIN', 'Superadministrador'),
+          ('AUDITOR', 'Auditor QA')
         on conflict (codigo) do nothing
         """,
     )
@@ -186,31 +226,115 @@ def ensure_catalog(db) -> tuple[str, str]:
           plazo_max_meses = excluded.plazo_max_meses
         """,
     )
-    asesor_user_id = q(
+    q(
         db,
         """
-        insert into usuarios (rol_id, codigo_empleado, email, nombre, password_hash)
-        values (
-          (select id from roles where codigo = 'ASESOR'),
-          'OFI001',
-          'asesor.demo@appbanco.test',
-          'Asesor Demo BanBif',
-          crypt('banbif123', gen_salt('bf'))
+        insert into productos_credito (
+          codigo, nombre, tea_min, tea_max, monto_min, monto_max, plazo_min_meses, plazo_max_meses
+        ) values (
+          'PRESTAMO_PERSONAL', 'Prestamo Personal BanBif', 0.213600, 1.000000, 1000, 80000, 6, 60
         )
-        on conflict (codigo_empleado) do update set nombre = excluded.nombre
-        returning id
+        on conflict (codigo) do update set
+          nombre = excluded.nombre,
+          monto_min = excluded.monto_min,
+          monto_max = excluded.monto_max,
+          plazo_min_meses = excluded.plazo_min_meses,
+          plazo_max_meses = excluded.plazo_max_meses
         """,
+    )
+    q(
+        db,
+        """
+        insert into producto_financiero_config (
+          codigo, nombre, tcea_min_referencial, tea_referencial, seguro_desgravamen, itf,
+          gastos_operativos, monto_min, monto_max, plazo_min_meses, plazo_max_meses,
+          advertencia, fuente
+        ) values (
+          'PRESTAMO_PERSONAL',
+          'Prestamo Personal BanBif',
+          0.213600,
+          null,
+          0,
+          0,
+          0,
+          1000,
+          80000,
+          6,
+          60,
+          'La simulación es referencial. La tasa final, cuota y condiciones están sujetas a evaluación crediticia, perfil del cliente, monto solicitado, plazo elegido y políticas vigentes del banco.',
+          'BanBif Prestamos Personales - TCEA desde 21.36% anual referencial'
+        )
+        on conflict (codigo) do nothing
+        """,
+    )
+    internal_users = [
+        ("ASESOR", "ASESOR001", "asesor001@bancoandino-demo.local", "Asesor Principal Banco Andino", "Asesor#2026Demo"),
+        ("ASESOR", "ASESOR002", "asesor002@bancoandino-demo.local", "Asesor Secundario Banco Andino", "Asesor#2026Demo"),
+        ("ASESOR", "ASESOR003", "asesor003@bancoandino-demo.local", "Asesor Tercero Banco Andino", "Asesor#2026Demo"),
+        ("SUPERVISOR", "SUP001", "supervisor001@bancoandino-demo.local", "Supervisor de Creditos Banco Andino", "Supervisor#2026Demo"),
+        ("ADMIN", "ADM001", "admin.core@bancoandino-demo.local", "Administrador Core Banco Andino", "AdminCore#2026Demo"),
+        ("SUPERADMIN", "ROOT001", "root.demo@bancoandino-demo.local", "Superadministrador Demo Banco Andino", "Root#2026Demo"),
+        ("AUDITOR", "QA001", "qa.demo@bancoandino-demo.local", "Auditor QA Demo Banco Andino", "Qa#2026Demo"),
+    ]
+    for role_code, code, email, name, password in internal_users:
+        q(
+            db,
+            """
+            insert into usuarios (rol_id, codigo_empleado, email, nombre, password_hash, activo)
+            values (
+              (select id from roles where codigo = :role_code),
+              :code,
+              :email,
+              :name,
+              crypt(:password, gen_salt('bf')),
+              true
+            )
+            on conflict (codigo_empleado) do update set
+              rol_id = excluded.rol_id,
+              email = excluded.email,
+              nombre = excluded.nombre,
+              password_hash = excluded.password_hash,
+              activo = true,
+              failed_login_attempts = 0,
+              locked_until = null,
+              updated_at = now()
+            """,
+            {"role_code": role_code, "code": code, "email": email, "name": name, "password": password},
+        )
+    asesor_user_id = q(
+        db,
+        "select id from usuarios where codigo_empleado = 'ASESOR001'",
     ).scalar()
     asesor_id = q(
         db,
         """
         insert into asesores (usuario_id, agencia_id, codigo_asesor)
-        values (:usuario_id, :agencia_id, 'OFI001')
+        values (:usuario_id, :agencia_id, 'ASESOR001')
         on conflict (codigo_asesor) do update set agencia_id = excluded.agencia_id
         returning id
         """,
         {"usuario_id": asesor_user_id, "agencia_id": agencia_id},
     ).scalar()
+    asesor2_user_id = q(db, "select id from usuarios where codigo_empleado = 'ASESOR002'").scalar()
+    q(
+        db,
+        """
+        insert into asesores (usuario_id, agencia_id, codigo_asesor)
+        values (:usuario_id, :agencia_id, 'ASESOR002')
+        on conflict (codigo_asesor) do update set agencia_id = excluded.agencia_id
+        """,
+        {"usuario_id": asesor2_user_id, "agencia_id": agencia_id},
+    )
+    asesor3_user_id = q(db, "select id from usuarios where codigo_empleado = 'ASESOR003'").scalar()
+    q(
+        db,
+        """
+        insert into asesores (usuario_id, agencia_id, codigo_asesor)
+        values (:usuario_id, :agencia_id, 'ASESOR003')
+        on conflict (codigo_asesor) do update set agencia_id = excluded.agencia_id
+        """,
+        {"usuario_id": asesor3_user_id, "agencia_id": agencia_id},
+    )
     db.commit()
     return asesor_id, q(db, "select id from productos_credito where codigo = 'MICRO_CAPITAL'").scalar()
 
@@ -225,15 +349,16 @@ def upsert_case(db, caso: dict, asesor_id: str, producto_id: str, include_financ
           :documento,
           :email,
           :nombre,
-          crypt('123456', gen_salt('bf'))
+          crypt(:password, gen_salt('bf'))
         )
-        on conflict (documento) do update set nombre = excluded.nombre, email = excluded.email
+        on conflict (documento) do update set nombre = excluded.nombre, email = excluded.email, password_hash = excluded.password_hash, activo = true, failed_login_attempts = 0, locked_until = null
         returning id
         """,
         {
             "documento": caso["documento"],
-            "email": f"caso{caso['case_number']:02d}@appbanco.test",
+            "email": f"cli.{caso['documento']}@bancoandino-demo.local",
             "nombre": caso["name"],
+            "password": cliente_password(caso["documento"]),
         },
     ).scalar()
     cliente_id = q(
@@ -253,7 +378,7 @@ def upsert_case(db, caso: dict, asesor_id: str, producto_id: str, include_financ
             "usuario_id": usuario_id,
             "documento": caso["documento"],
             "telefono": caso["telefono"],
-            "correo": f"caso{caso['case_number']:02d}@appbanco.test",
+            "correo": f"cli.{caso['documento']}@bancoandino-demo.local",
             "direccion": caso["distrito"],
             "negocio": caso["negocio"],
         },

@@ -41,6 +41,10 @@ def sid(kind: str, case_number: int, suffix: str = "") -> str:
     return str(uuid5(NAMESPACE_URL, f"banbif:credito-empresarial:{kind}:{case_number}:{suffix}"))
 
 
+def cliente_password(documento: str) -> str:
+    return f"Cliente#{documento[-4:]}Demo"
+
+
 def q(db, sql: str, params=None):
     return db.execute(text(sql), params or {})
 
@@ -50,7 +54,15 @@ def execmany(db, sql: str, rows: list[dict]) -> None:
         db.execute(text(sql), rows)
 
 
-def build_rows(asesor_id: str, producto_id: str) -> dict[str, list[dict]]:
+def asesor_for_case(asesores: dict[str, str], case_number: int) -> str:
+    if case_number <= 10:
+        return asesores["ASESOR001"]
+    if case_number <= 20:
+        return asesores["ASESOR002"]
+    return asesores["ASESOR003"]
+
+
+def build_rows(asesores: dict[str, str], producto_id: str) -> dict[str, list[dict]]:
     rows: dict[str, list[dict]] = {
         "usuarios": [],
         "clientes": [],
@@ -73,6 +85,7 @@ def build_rows(asesor_id: str, producto_id: str) -> dict[str, list[dict]]:
     }
     for c in CASOS_CREDITO_EMPRESARIAL:
         n = c["case_number"]
+        asesor_id = asesor_for_case(asesores, n)
         usuario_id = sid("usuario", n)
         cliente_id = sid("cliente", n)
         negocio_id = sid("negocio", n)
@@ -91,8 +104,9 @@ def build_rows(asesor_id: str, producto_id: str) -> dict[str, list[dict]]:
             {
                 "id": usuario_id,
                 "documento": c["documento"],
-                "email": f"caso{n:02d}@appbanco.test",
+                "email": f"cli.{c['documento']}@bancoandino-demo.local",
                 "nombre": c["name"],
+                "password": cliente_password(c["documento"]),
             }
         )
         rows["clientes"].append(
@@ -101,7 +115,7 @@ def build_rows(asesor_id: str, producto_id: str) -> dict[str, list[dict]]:
                 "usuario_id": usuario_id,
                 "documento": c["documento"],
                 "telefono": c["telefono"],
-                "correo": f"caso{n:02d}@appbanco.test",
+                "correo": f"cli.{c['documento']}@bancoandino-demo.local",
                 "direccion": c["distrito"],
                 "negocio": c["negocio"],
             }
@@ -298,12 +312,25 @@ def build_rows(asesor_id: str, producto_id: str) -> dict[str, list[dict]]:
 
 def seed(db, label: str) -> None:
     ensure_schema(db)
-    asesor_id, producto_id = ensure_catalog(db)
-    rows = build_rows(str(asesor_id), str(producto_id))
+    _asesor_id, producto_id = ensure_catalog(db)
+    asesores = {
+        row["codigo_asesor"]: str(row["id"])
+        for row in q(
+            db,
+            """
+            select id, codigo_asesor
+            from asesores
+            where codigo_asesor in ('ASESOR001', 'ASESOR002', 'ASESOR003')
+            """,
+        ).mappings()
+    }
+    if set(asesores) != {"ASESOR001", "ASESOR002", "ASESOR003"}:
+        raise RuntimeError("No se pudieron preparar los asesores demo ASESOR001, ASESOR002 y ASESOR003.")
+    rows = build_rows(asesores, str(producto_id))
     execmany(db, """
         insert into usuarios (id, rol_id, documento, email, nombre, password_hash)
-        values (cast(:id as uuid), (select id from roles where codigo = 'CLIENTE'), :documento, :email, :nombre, crypt('123456', gen_salt('bf')))
-        on conflict (documento) do update set nombre = excluded.nombre, email = excluded.email
+        values (cast(:id as uuid), (select id from roles where codigo = 'CLIENTE'), :documento, :email, :nombre, crypt(:password, gen_salt('bf')))
+        on conflict (documento) do update set nombre = excluded.nombre, email = excluded.email, password_hash = excluded.password_hash, failed_login_attempts = 0, locked_until = null, activo = true
     """, rows["usuarios"])
     execmany(db, """
         insert into clientes (id, usuario_id, documento, telefono, correo, direccion, negocio_nombre)
@@ -326,12 +353,12 @@ def seed(db, label: str) -> None:
           :monto, :plazo, :tea, :destino, :garantia, :seguro, :ingresos, :gastos,
           :cuota_ref, :monto_aprobado, :decision, :motivo_rechazo, :condicion, :fecha_desembolso, :dia_pago, :cuota_final
         )
-        on conflict (expediente) do update set estado = excluded.estado, monto_aprobado = excluded.monto_aprobado, decision_comite = excluded.decision_comite, motivo_rechazo = excluded.motivo_rechazo, condicion = excluded.condicion, fecha_desembolso = excluded.fecha_desembolso, dia_pago = excluded.dia_pago, cuota_mensual_final = excluded.cuota_mensual_final
+        on conflict (expediente) do update set asesor_id = excluded.asesor_id, estado = excluded.estado, monto_aprobado = excluded.monto_aprobado, decision_comite = excluded.decision_comite, motivo_rechazo = excluded.motivo_rechazo, condicion = excluded.condicion, fecha_desembolso = excluded.fecha_desembolso, dia_pago = excluded.dia_pago, cuota_mensual_final = excluded.cuota_mensual_final
     """, rows["solicitudes"])
     execmany(db, """
         insert into cartera_diaria (id, asesor_id, cliente_id, tipo, prioridad, estado, orden_visita)
         values (cast(:id as uuid), cast(:asesor_id as uuid), cast(:cliente_id as uuid), :tipo, :prioridad, 'GESTIONADO', :orden)
-        on conflict (id) do update set estado = excluded.estado, prioridad = excluded.prioridad
+        on conflict (id) do update set asesor_id = excluded.asesor_id, cliente_id = excluded.cliente_id, estado = excluded.estado, prioridad = excluded.prioridad, orden_visita = excluded.orden_visita
     """, rows["cartera"])
     execmany(db, """
         insert into visitas_cliente (id, cartera_id, asesor_id, resultado, observacion, latitud, longitud)

@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 ALLOWED_TEAS = {0.4092, 0.4392}
@@ -25,7 +25,19 @@ class SolicitudClienteCreate(BaseModel):
     @field_validator("tea")
     @classmethod
     def tea_tarifario(cls, value: float) -> float:
-        return _validate_tea(value)
+        return value
+
+    @model_validator(mode="after")
+    def validar_producto_y_tasa(self) -> "SolicitudClienteCreate":
+        if self.producto_codigo == "MICRO_CAPITAL":
+            _validate_tea(self.tea)
+        return self
+
+
+class PagoCreditoCreate(BaseModel):
+    credito_id: str = Field(min_length=1)
+    numero_cuota: int | None = Field(default=None, ge=1)
+    monto: float = Field(gt=0)
 
 
 class VisitaCreate(BaseModel):
@@ -72,9 +84,22 @@ class SolicitudUpdate(BaseModel):
     @field_validator("tea")
     @classmethod
     def tea_tarifario(cls, value: float | None) -> float | None:
-        if value is None:
-            return value
-        return _validate_tea(value)
+        return value
+
+
+class ProductoFinancieroUpdate(BaseModel):
+    nombre: str | None = Field(default=None, min_length=3, max_length=160)
+    tcea_min_referencial: float | None = Field(default=None, gt=0, le=1)
+    tea_referencial: float | None = Field(default=None, gt=0, le=1)
+    seguro_desgravamen: float | None = Field(default=None, ge=0, le=1)
+    itf: float | None = Field(default=None, ge=0, le=1)
+    gastos_operativos: float | None = Field(default=None, ge=0)
+    monto_min: float | None = Field(default=None, gt=0)
+    monto_max: float | None = Field(default=None, gt=0)
+    plazo_min_meses: int | None = Field(default=None, ge=1, le=120)
+    plazo_max_meses: int | None = Field(default=None, ge=1, le=120)
+    activo: bool | None = None
+    motivo: str = Field(min_length=5, max_length=600)
 
 
 class PreEvaluacionCreate(BaseModel):
@@ -115,13 +140,17 @@ class RechazoRequest(BaseModel):
     motivo: str = Field(min_length=5, max_length=600)
 
 
+class ObservacionRequest(BaseModel):
+    motivo: str = Field(min_length=5, max_length=600)
+
+
 class CondicionRequest(BaseModel):
     condicion: str = Field(min_length=5, max_length=600)
     monto_aprobado: float = Field(gt=0)
 
 
 class UsuarioCreate(BaseModel):
-    rol_codigo: str = Field(pattern="^(CLIENTE|ASESOR|SUPERVISOR|ADMIN)$")
+    rol_codigo: str = Field(pattern="^(CLIENTE|ASESOR|SUPERVISOR|ADMIN|SUPERADMIN|AUDITOR)$")
     nombre: str = Field(min_length=3, max_length=120)
     password: str = Field(min_length=6, max_length=128)
     documento: str | None = Field(default=None, max_length=20)

@@ -1,3 +1,4 @@
+import json
 from datetime import date
 from dateutil.relativedelta import relativedelta
 
@@ -8,7 +9,7 @@ from app.core.permissions import Role
 from app.core.security import hash_password
 from app.repositories.banking_repository import BankingRepository
 from app.schemas.auth import AuthenticatedUser
-from app.schemas.banking import CondicionRequest, RechazoRequest, UsuarioCreate, UsuarioUpdate
+from app.schemas.banking import CondicionRequest, ObservacionRequest, ProductoFinancieroUpdate, RechazoRequest, UsuarioCreate, UsuarioUpdate
 from app.schemas.credito import SimulacionCreditoRequest
 from app.services.credito_service import simular_credito
 
@@ -53,6 +54,36 @@ class AdminService:
         if solicitud is None:
             raise HTTPException(status_code=404, detail="Solicitud no encontrada")
         return {"success": True, "data": solicitud}
+
+    def observar(self, solicitud_id: str, payload: ObservacionRequest, user: AuthenticatedUser) -> dict:
+        solicitud = self.solicitud_detalle(solicitud_id)["data"]
+        if solicitud["estado"] in {"RECHAZADO", "DESEMBOLSADO"}:
+            raise HTTPException(status_code=400, detail="No se puede observar una solicitud cerrada")
+        data = self.repo.one(
+            """
+            update solicitudes_credito
+            set estado = 'EN_EVALUACION',
+                condicion = :motivo,
+                updated_at = now()
+            where id = :id
+            returning *
+            """,
+            {"id": solicitud_id, "motivo": payload.motivo},
+        )
+        self.repo.execute(
+            """
+            insert into comite_decisiones (solicitud_id, usuario_id, decision, motivo)
+            values (:solicitud_id, :usuario_id, 'OBSERVADO', :motivo)
+            """,
+            {"solicitud_id": solicitud_id, "usuario_id": user.user_id, "motivo": payload.motivo},
+        )
+        self.repo.create_sync_outbox("SOLICITUD_OBSERVADA", "solicitudes_credito", solicitud_id, {"observado_por": user.user_id, "motivo": payload.motivo})
+        self.repo.create_notification(data["cliente_id"], "Solicitud observada", payload.motivo)
+        self._actualizar_solicitud_cliente(data)
+        self.db.commit()
+        if self.clientes_db is not self.db:
+            self.clientes_db.commit()
+        return {"success": True, "data": data}
 
     def aprobar(self, solicitud_id: str, user: AuthenticatedUser) -> dict:
         solicitud = self.solicitud_detalle(solicitud_id)["data"]
@@ -151,6 +182,171 @@ class AdminService:
         self.db.commit()
         if self.clientes_db is not self.db:
             self.clientes_db.commit()
+        return {"success": True, "data": data}
+
+    def _ensure_productos_financieros_schema(self) -> None:
+        self.repo.execute("alter table productos_credito add column if not exists updated_at timestamptz")
+        self.repo.execute(
+            """
+            create table if not exists producto_financiero_config (
+              codigo varchar(40) primary key,
+              nombre varchar(160) not null,
+              tcea_min_referencial numeric(10,6),
+              tea_referencial numeric(10,6),
+              seguro_desgravamen numeric(10,6) not null default 0,
+              itf numeric(10,6) not null default 0,
+              gastos_operativos numeric(14,2) not null default 0,
+              monto_min numeric(14,2) not null default 0,
+              monto_max numeric(14,2) not null default 0,
+              plazo_min_meses int not null default 1,
+              plazo_max_meses int not null default 60,
+              advertencia text not null,
+              fuente varchar(240),
+              activo boolean not null default true,
+              created_at timestamptz not null default now(),
+              updated_at timestamptz not null default now()
+            );
+            create table if not exists auditoria_financiera (
+              id uuid primary key default gen_random_uuid(),
+              usuario_id uuid references usuarios(id),
+              accion varchar(80) not null,
+              entidad varchar(80) not null,
+              entidad_id varchar(80) not null,
+              motivo text not null,
+              cambios_json jsonb not null,
+              created_at timestamptz not null default now()
+            )
+            """
+        )
+        self.repo.execute(
+            """
+            insert into productos_credito (
+              codigo, nombre, tea_min, tea_max, monto_min, monto_max, plazo_min_meses, plazo_max_meses, activo
+            ) values (
+              'PRESTAMO_PERSONAL', 'Prestamo Personal BanBif', 0.000001, 1.000000, 1000, 80000, 6, 60, true
+            )
+            on conflict (codigo) do update set
+              nombre = excluded.nombre,
+              activo = true,
+              updated_at = now()
+            """
+        )
+        self.repo.execute(
+            """
+            insert into producto_financiero_config (
+              codigo, nombre, tcea_min_referencial, tea_referencial, seguro_desgravamen, itf,
+              gastos_operativos, monto_min, monto_max, plazo_min_meses, plazo_max_meses,
+              advertencia, fuente
+            ) values (
+              'PRESTAMO_PERSONAL',
+              'Prestamo Personal BanBif',
+              0.213600,
+              null,
+              0,
+              0,
+              0,
+              1000,
+              80000,
+              6,
+              60,
+              'La simulación es referencial. La tasa final, cuota y condiciones están sujetas a evaluación crediticia, perfil del cliente, monto solicitado, plazo elegido y políticas vigentes del banco.',
+              'BanBif Prestamos Personales - TCEA desde 21.36% anual referencial'
+            )
+            on conflict (codigo) do nothing
+            """
+        )
+
+    def productos_financieros(self) -> dict:
+        self._ensure_productos_financieros_schema()
+        data = self.repo.many(
+            """
+            select pc.codigo, pc.nombre, pc.tea_min, pc.tea_max, pc.monto_min, pc.monto_max,
+                   pc.plazo_min_meses, pc.plazo_max_meses, pc.activo,
+                   cfg.tcea_min_referencial, cfg.tea_referencial, cfg.seguro_desgravamen,
+                   cfg.itf, cfg.gastos_operativos, cfg.advertencia, cfg.fuente,
+                   cfg.updated_at as config_updated_at
+            from productos_credito pc
+            left join producto_financiero_config cfg on cfg.codigo = pc.codigo
+            order by pc.codigo
+            """
+        )
+        self.db.commit()
+        return {"success": True, "data": data}
+
+    def actualizar_producto_financiero(self, codigo: str, payload: ProductoFinancieroUpdate, user: AuthenticatedUser) -> dict:
+        self._ensure_productos_financieros_schema()
+        current = self.repo.one("select * from producto_financiero_config where codigo = :codigo", {"codigo": codigo})
+        if current is None:
+            raise HTTPException(status_code=404, detail="Producto financiero no encontrado")
+        if payload.monto_min is not None and payload.monto_max is not None and payload.monto_min > payload.monto_max:
+            raise HTTPException(status_code=400, detail="El monto minimo no puede ser mayor al monto maximo")
+        if payload.plazo_min_meses is not None and payload.plazo_max_meses is not None and payload.plazo_min_meses > payload.plazo_max_meses:
+            raise HTTPException(status_code=400, detail="El plazo minimo no puede ser mayor al plazo maximo")
+
+        values = payload.model_dump(exclude_unset=True)
+        motivo = values.pop("motivo")
+        updated = {
+            "nombre": values.get("nombre", current["nombre"]),
+            "tcea_min_referencial": values.get("tcea_min_referencial", current["tcea_min_referencial"]),
+            "tea_referencial": values.get("tea_referencial", current["tea_referencial"]),
+            "seguro_desgravamen": values.get("seguro_desgravamen", current["seguro_desgravamen"]),
+            "itf": values.get("itf", current["itf"]),
+            "gastos_operativos": values.get("gastos_operativos", current["gastos_operativos"]),
+            "monto_min": values.get("monto_min", current["monto_min"]),
+            "monto_max": values.get("monto_max", current["monto_max"]),
+            "plazo_min_meses": values.get("plazo_min_meses", current["plazo_min_meses"]),
+            "plazo_max_meses": values.get("plazo_max_meses", current["plazo_max_meses"]),
+            "activo": values.get("activo", current["activo"]),
+        }
+        data = self.repo.one(
+            """
+            update producto_financiero_config
+            set nombre = :nombre,
+                tcea_min_referencial = :tcea_min_referencial,
+                tea_referencial = :tea_referencial,
+                seguro_desgravamen = :seguro_desgravamen,
+                itf = :itf,
+                gastos_operativos = :gastos_operativos,
+                monto_min = :monto_min,
+                monto_max = :monto_max,
+                plazo_min_meses = :plazo_min_meses,
+                plazo_max_meses = :plazo_max_meses,
+                activo = :activo,
+                updated_at = now()
+            where codigo = :codigo
+            returning *
+            """,
+            {"codigo": codigo, **updated},
+        )
+        self.repo.execute(
+            """
+            update productos_credito
+            set nombre = :nombre,
+                tea_min = coalesce(:tea_referencial, :tcea_min_referencial, tea_min),
+                tea_max = greatest(coalesce(:tea_referencial, :tcea_min_referencial, tea_max), tea_min),
+                monto_min = :monto_min,
+                monto_max = :monto_max,
+                plazo_min_meses = :plazo_min_meses,
+                plazo_max_meses = :plazo_max_meses,
+                activo = :activo,
+                updated_at = now()
+            where codigo = :codigo
+            """,
+            {"codigo": codigo, **updated},
+        )
+        self.repo.execute(
+            """
+            insert into auditoria_financiera (usuario_id, accion, entidad, entidad_id, motivo, cambios_json)
+            values (:usuario_id, 'ACTUALIZAR_PARAMETROS_FINANCIEROS', 'producto_financiero_config', :codigo, :motivo, cast(:cambios as jsonb))
+            """,
+            {
+                "usuario_id": user.user_id,
+                "codigo": codigo,
+                "motivo": motivo,
+                "cambios": json.dumps(values, default=str),
+            },
+        )
+        self.db.commit()
         return {"success": True, "data": data}
 
     def _validar_evaluacion_para_aprobar(self, solicitud_id: str, permite_observado: bool = False) -> None:

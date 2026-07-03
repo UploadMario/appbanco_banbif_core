@@ -47,12 +47,69 @@ class VentasService:
 
     def cartera(self, user: AuthenticatedUser) -> dict:
         asesor = self._asesor(user)
+        self.repo.execute(
+            """
+            insert into cartera_diaria (asesor_id, cliente_id, tipo, prioridad, estado, orden_visita)
+            select s.asesor_id,
+                   s.cliente_id,
+                   'NUEVA_SOLICITUD',
+                   case
+                     when s.estado in ('ENVIADO', 'RECIBIDO_COMITE', 'EN_EVALUACION') then 1
+                     when s.estado in ('CONDICIONADO', 'RECHAZADO') then 2
+                     else 3
+                   end,
+                   'PENDIENTE',
+                   row_number() over (order by coalesce(s.caso_numero, 999), s.created_at)::int
+            from solicitudes_credito s
+            where s.asesor_id = :asesor_id
+              and not exists (
+                select 1
+                from cartera_diaria cd
+                where cd.asesor_id = s.asesor_id
+                  and cd.cliente_id = s.cliente_id
+              )
+            """,
+            {"asesor_id": asesor["id"]},
+        )
+        self.db.commit()
         data = self.repo.many(
             """
-            select cd.*, c.documento, c.negocio_nombre, u.nombre as cliente_nombre
+            select cd.*,
+                   c.documento,
+                   c.direccion,
+                   c.negocio_nombre,
+                   u.nombre as cliente_nombre,
+                   s.id as solicitud_id,
+                   s.expediente,
+                   s.estado as solicitud_estado,
+                   s.monto as monto_referencial,
+                   s.plazo_meses,
+                   s.caso_numero,
+                   s.decision_comite,
+                   s.monto_aprobado,
+                   s.motivo_rechazo,
+                   s.condicion,
+                   case
+                     when cd.estado = 'GESTIONADO' and s.estado in ('ENVIADO', 'BORRADOR') then 'Pendiente de pre-evaluacion y buro'
+                     when s.estado = 'ENVIADO' then 'Registrar visita y evaluar'
+                     when s.estado = 'RECIBIDO_COMITE' then 'Seguimiento en comite'
+                     when s.estado = 'EN_EVALUACION' then 'Esperar decision de comite'
+                     when s.estado = 'CONDICIONADO' then 'Revisar condiciones'
+                     when s.estado = 'RECHAZADO' then 'Comunicar resultado'
+                     when s.estado = 'DESEMBOLSADO' then 'Seguimiento post desembolso'
+                     else 'Completar gestion'
+                   end as siguiente_accion
             from cartera_diaria cd
             join clientes c on c.id = cd.cliente_id
             join usuarios u on u.id = c.usuario_id
+            left join lateral (
+              select *
+              from solicitudes_credito s
+              where s.cliente_id = cd.cliente_id
+                and (s.asesor_id = cd.asesor_id or s.asesor_id is null)
+              order by s.created_at desc
+              limit 1
+            ) s on true
             where cd.asesor_id = :asesor_id
             order by cd.fecha desc, cd.orden_visita nulls last, cd.prioridad asc
             """,

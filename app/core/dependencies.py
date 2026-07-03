@@ -46,6 +46,8 @@ def require_permission(permission: str):
 
 def require_roles(*roles: Role):
     def dependency(user: Annotated[AuthenticatedUser, Depends(get_current_user)]) -> AuthenticatedUser:
+        if user.role == Role.superadmin:
+            return user
         if user.role not in roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -57,14 +59,14 @@ def require_roles(*roles: Role):
 
 
 def require_cliente_owner(user: AuthenticatedUser, cliente_id: str) -> None:
-    if user.role == Role.admin or user.role == Role.supervisor:
+    if user.role in {Role.admin, Role.superadmin, Role.supervisor}:
         return
     if user.role != Role.cliente or user.cliente_id != cliente_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No puede acceder a datos de otro cliente")
 
 
 def require_asesor_owner(user: AuthenticatedUser, asesor_id: str) -> None:
-    if user.role == Role.admin or user.role == Role.supervisor:
+    if user.role in {Role.admin, Role.superadmin, Role.supervisor}:
         return
     if user.role != Role.asesor or user.asesor_id != asesor_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No puede acceder a cartera de otro asesor")

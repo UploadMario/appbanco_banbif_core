@@ -16,6 +16,7 @@ from app.schemas.banking import (
     SolicitudVentasCreate,
     VisitaCreate,
 )
+from app.services.crud_service import CrudService
 from app.services.ventas_service import VentasService
 
 router = APIRouter(prefix="/ventas", tags=["ventas"])
@@ -44,6 +45,11 @@ def registrar_visita(
     db: Session = Depends(get_ventas_db),
 ) -> dict:
     return VentasService(db).registrar_visita(user, cartera_id, payload)
+
+
+@router.get("/clientes")
+def clientes(user: AuthenticatedUser = Depends(require_roles(Role.asesor, Role.supervisor, Role.admin)), db: Session = Depends(get_ventas_db)) -> dict:
+    return CrudService(db).listar_clientes(user)
 
 
 @router.get("/clientes/{cliente_id}/ficha")

@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: appbanco-banbif-core
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: APP_NAME
+        value: AppBanco BanBif Core
+      - key: ENVIRONMENT
+        value: production
+      - key: API_V1_PREFIX
+        value: /api/v1
+      - key: JWT_ALGORITHM
+        value: HS256
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "1440"
+      - key: CORS_ORIGINS
+        value: "*"
+      - key: CLIENTES_DATABASE_URL
+        sync: false
+      - key: VENTAS_DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        sync: false

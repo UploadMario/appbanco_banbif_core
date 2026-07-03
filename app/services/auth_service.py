@@ -71,7 +71,7 @@ class AuthService:
         ventas_repository = AuthRepository(self.ventas_db)
         ventas_user = ventas_repository.find_user_for_login(identifier)
 
-        if ventas_user is not None and ventas_user.get("role") in {"ASESOR", "SUPERVISOR", "ADMIN"}:
+        if ventas_user is not None and ventas_user.get("role") in {"ASESOR", "SUPERVISOR", "ADMIN", "SUPERADMIN", "AUDITOR"}:
             return ventas_user, ventas_repository, "VENTAS"
         if cliente_user is not None and cliente_user.get("role") == "CLIENTE":
             return cliente_user, clientes_repository, "CLIENTES"

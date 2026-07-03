@@ -8,7 +8,11 @@ def _money(value: float) -> float:
 
 
 def simular_credito(payload: SimulacionCreditoRequest) -> SimulacionCreditoResponse:
-    tem = pow(1 + payload.tea, 1 / 12) - 1
+    tasa_anual = payload.tcea if payload.tcea is not None else payload.tea
+    if tasa_anual is None:
+        raise ValueError("Debe enviar TEA o TCEA referencial para simular")
+    tipo_tasa = "TCEA_REFERENCIAL" if payload.tcea is not None else "TEA"
+    tem = pow(1 + tasa_anual, 1 / 12) - 1
     cuota = payload.monto * tem / (1 - pow(1 + tem, -payload.plazo_meses))
 
     saldo = payload.monto
@@ -40,8 +44,12 @@ def simular_credito(payload: SimulacionCreditoRequest) -> SimulacionCreditoRespo
     return SimulacionCreditoResponse(
         monto=_money(payload.monto),
         plazo_meses=payload.plazo_meses,
-        tea=round(payload.tea, 6),
+        tea=round(tasa_anual, 6),
+        tcea=round(payload.tcea, 6) if payload.tcea is not None else None,
+        tasa_anual_usada=round(tasa_anual, 6),
+        tipo_tasa=tipo_tasa,
         tem=round(tem, 8),
+        tcem=round(tem, 8),
         cuota=_money(cuota),
         total_intereses=_money(total_pagar - payload.monto),
         total_pagar=_money(total_pagar),

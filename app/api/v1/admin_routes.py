@@ -5,7 +5,7 @@ from app.core.dependencies import require_roles
 from app.core.permissions import Role
 from app.db.session import get_clientes_db, get_ventas_db
 from app.schemas.auth import AuthenticatedUser
-from app.schemas.banking import CondicionRequest, RechazoRequest, UsuarioCreate, UsuarioUpdate
+from app.schemas.banking import CondicionRequest, ObservacionRequest, ProductoFinancieroUpdate, RechazoRequest, UsuarioCreate, UsuarioUpdate
 from app.services.admin_service import AdminService
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -24,6 +24,17 @@ def solicitudes(_: AuthenticatedUser = Depends(require_roles(Role.supervisor, Ro
 @router.get("/solicitudes/{solicitud_id}")
 def solicitud_detalle(solicitud_id: str, _: AuthenticatedUser = Depends(require_roles(Role.supervisor, Role.admin)), db: Session = Depends(get_ventas_db)) -> dict:
     return AdminService(db).solicitud_detalle(solicitud_id)
+
+
+@router.post("/solicitudes/{solicitud_id}/observar")
+def observar(
+    solicitud_id: str,
+    payload: ObservacionRequest,
+    user: AuthenticatedUser = Depends(require_roles(Role.supervisor, Role.admin)),
+    db: Session = Depends(get_ventas_db),
+    clientes_db: Session = Depends(get_clientes_db),
+) -> dict:
+    return AdminService(db, clientes_db).observar(solicitud_id, payload, user)
 
 
 @router.put("/solicitudes/{solicitud_id}/aprobar")
@@ -108,6 +119,21 @@ def reportes(_: AuthenticatedUser = Depends(require_roles(Role.supervisor, Role.
 @router.get("/usuarios")
 def usuarios(_: AuthenticatedUser = Depends(require_roles(Role.admin)), db: Session = Depends(get_ventas_db)) -> dict:
     return AdminService(db).usuarios()
+
+
+@router.get("/productos")
+def productos(_: AuthenticatedUser = Depends(require_roles(Role.admin)), db: Session = Depends(get_ventas_db)) -> dict:
+    return AdminService(db).productos_financieros()
+
+
+@router.patch("/productos/{codigo}/parametros")
+def actualizar_producto(
+    codigo: str,
+    payload: ProductoFinancieroUpdate,
+    user: AuthenticatedUser = Depends(require_roles(Role.admin)),
+    db: Session = Depends(get_ventas_db),
+) -> dict:
+    return AdminService(db).actualizar_producto_financiero(codigo, payload, user)
 
 
 @router.post("/usuarios")

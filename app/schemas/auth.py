@@ -4,7 +4,7 @@ from app.core.permissions import Role
 
 
 class LoginRequest(BaseModel):
-    identifier: str = Field(min_length=3, max_length=20, examples=["74253618", "OFI001"])
+    identifier: str = Field(min_length=3, max_length=20, examples=["40118120", "ASESOR001"])
     password: str = Field(min_length=6, max_length=128)
 
 

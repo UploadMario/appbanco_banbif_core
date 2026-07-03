@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.repositories.banking_repository import BankingRepository
 from app.schemas.auth import AuthenticatedUser
-from app.schemas.banking import SolicitudClienteCreate
+from app.schemas.banking import PagoCreditoCreate, SolicitudClienteCreate
 
 
 class ClienteService:
@@ -77,6 +77,120 @@ class ClienteService:
             {"credito_id": credito_id},
         )
         return {"success": True, "data": data}
+
+    def pagar_credito(self, user: AuthenticatedUser, payload: PagoCreditoCreate) -> dict:
+        cliente = self._cliente(user)
+        credito = self.repo.one(
+            """
+            select *
+            from creditos
+            where id = :credito_id and cliente_id = :cliente_id
+            for update
+            """,
+            {"credito_id": payload.credito_id, "cliente_id": cliente["id"]},
+        )
+        if credito is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Credito no encontrado para el cliente")
+        if credito["estado"] != "VIGENTE" or float(credito["saldo_pendiente"]) <= 0:
+            raise HTTPException(status_code=400, detail="El credito no tiene saldo pendiente de pago")
+
+        cuota = self._cuota_a_pagar(payload.credito_id, payload.numero_cuota)
+        monto = round(float(payload.monto), 2)
+        saldo_actual = round(float(credito["saldo_pendiente"]), 2)
+        if monto > saldo_actual:
+            raise HTTPException(status_code=400, detail="El monto de pago no puede superar el saldo pendiente")
+        if cuota is not None and monto + 0.01 < round(float(cuota["cuota"]), 2):
+            raise HTTPException(status_code=400, detail="El pago debe cubrir la cuota seleccionada")
+
+        nuevo_saldo = round(max(saldo_actual - monto, 0), 2)
+        nuevo_estado_credito = "CANCELADO" if nuevo_saldo == 0 else "VIGENTE"
+        credito_actualizado = self.repo.one(
+            """
+            update creditos
+            set saldo_pendiente = :saldo, estado = :estado
+            where id = :credito_id
+            returning *
+            """,
+            {"saldo": nuevo_saldo, "estado": nuevo_estado_credito, "credito_id": payload.credito_id},
+        )
+
+        cuota_actualizada = None
+        if cuota is not None:
+            cuota_actualizada = self.repo.one(
+                """
+                update cronograma_credito
+                set estado = 'PAGADO'
+                where id = :id
+                returning *
+                """,
+                {"id": cuota["id"]},
+            )
+
+        movimiento = self.repo.one(
+            """
+            insert into movimientos (cliente_id, credito_id, tipo, descripcion, monto)
+            values (:cliente_id, :credito_id, 'PAGO_CREDITO', :descripcion, :monto)
+            returning *
+            """,
+            {
+                "cliente_id": cliente["id"],
+                "credito_id": payload.credito_id,
+                "descripcion": f"Pago de cuota {cuota['numero_cuota'] if cuota else 'extraordinario'}",
+                "monto": -monto,
+            },
+        )
+        self.repo.create_notification(
+            cliente["id"],
+            "Pago registrado",
+            f"Registramos tu pago de S/ {monto:,.2f}. Saldo pendiente: S/ {nuevo_saldo:,.2f}.",
+        )
+        self.repo.create_sync_outbox(
+            "PAGO_CREDITO_REGISTRADO",
+            "creditos",
+            payload.credito_id,
+            {
+                "credito_id": payload.credito_id,
+                "cliente_id": cliente["id"],
+                "monto": monto,
+                "saldo_pendiente": nuevo_saldo,
+                "numero_cuota": cuota["numero_cuota"] if cuota else None,
+            },
+        )
+        self.db.commit()
+        return {
+            "success": True,
+            "data": {
+                "credito": credito_actualizado,
+                "cuota": cuota_actualizada,
+                "movimiento": movimiento,
+            },
+        }
+
+    def _cuota_a_pagar(self, credito_id: str, numero_cuota: int | None) -> dict | None:
+        if numero_cuota is not None:
+            cuota = self.repo.one(
+                """
+                select *
+                from cronograma_credito
+                where credito_id = :credito_id and numero_cuota = :numero_cuota
+                """,
+                {"credito_id": credito_id, "numero_cuota": numero_cuota},
+            )
+            if cuota is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cuota no encontrada")
+            if cuota["estado"] == "PAGADO":
+                raise HTTPException(status_code=400, detail="La cuota seleccionada ya fue pagada")
+            return cuota
+        return self.repo.one(
+            """
+            select *
+            from cronograma_credito
+            where credito_id = :credito_id and estado <> 'PAGADO'
+            order by numero_cuota
+            limit 1
+            """,
+            {"credito_id": credito_id},
+        )
 
     def movimientos(self, user: AuthenticatedUser) -> dict:
         cliente = self._cliente(user)

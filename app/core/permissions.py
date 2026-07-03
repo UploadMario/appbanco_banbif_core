@@ -6,6 +6,8 @@ class Role(StrEnum):
     asesor = "ASESOR"
     supervisor = "SUPERVISOR"
     admin = "ADMIN"
+    superadmin = "SUPERADMIN"
+    auditor = "AUDITOR"
 
 
 PERMISSIONS: dict[Role, set[str]] = {
@@ -33,10 +35,25 @@ PERMISSIONS: dict[Role, set[str]] = {
         "sync:read",
         "sync:promote",
     },
+    Role.superadmin: {
+        "admin:review-solicitud",
+        "admin:approve-solicitud",
+        "admin:users",
+        "admin:reports",
+        "admin:global-config",
+        "sync:read",
+        "sync:promote",
+        "audit:read",
+    },
+    Role.auditor: {
+        "admin:reports",
+        "sync:read",
+        "audit:read",
+    },
 }
 
 
 def has_permission(role: Role, permission: str) -> bool:
-    if role == Role.admin:
+    if role in {Role.admin, Role.superadmin}:
         return True
     return permission in PERMISSIONS.get(role, set())
